@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use this formalization, please cite it as below."
+title: "fusion-mhd-robust-mpc-energy-bound (Lean 4)"
+authors:
+  - family-names: "Куланов"
+    given-names: "Владимир"
+repository-code: "https://github.com/flakeman/fusion-mhd-robust-mpc-energy-bound"
+license: "Apache-2.0"

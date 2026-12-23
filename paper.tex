@@ -1,0 +1,392 @@
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{booktabs}
+
+\geometry{margin=1in}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\lstdefinelanguage{Lean}{
+  morekeywords={namespace,end,structure,where,def,theorem,inductive,by,calc,
+    have,induction,with,simp,Prop,Nat},
+  sensitive=true,
+  morecomment=[l]{--},
+  morestring=[b]"
+}
+\lstset{
+  language=Lean,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!40!black}\itshape,
+  frame=single,
+  breaklines=true,
+  columns=fullflexible,
+  showstringspaces=false
+}
+
+\title{A Machine-Checked Finite-Horizon Energy Bound for a\\
+Cross-Coupled MHD Surrogate under Robust Control\\
+\large Formalization ``Fusion MHD Robust MPC Energy Bound'' in Lean 4}
+\author{Vladimir Kulanov}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a small but fully machine-checked formalization in Lean~4 of a
+dissipation-type energy inequality for a discrete-time, two-channel surrogate
+of magnetohydrodynamic (MHD) plasma dynamics. The state consists of a magnetic
+and a flow amplitude, and the stored energy is the sum of their squares.
+Transitions are constrained by an \emph{admissibility} relation in which the
+two energy channels exchange roles, a bounded disturbance enters the magnetic
+channel with a fixed gain, and a certified dissipation term is subtracted.
+We prove (i) a one-step bound
+$E(t) + d \le E(s) + g\,w$ and (ii) a finite-horizon bound stating that, along
+any admissible trajectory, terminal energy plus accumulated dissipation never
+exceeds initial energy plus the gain times the accumulated disturbance budget.
+Both results are proved over the natural numbers without any use of
+\texttt{sorry} or additional axioms. We explain the mathematical model, the
+proof, the Lean architecture, worked examples, and, importantly, the
+limitations of the model relative to genuine MHD physics and genuine robust
+model predictive control (MPC).
+\end{abstract}
+
+\section{Introduction and Motivation}
+
+Magnetically confined fusion devices must keep the plasma in a regime where
+magnetohydrodynamic instabilities do not grow uncontrollably
+\cite{Freidberg2014}. Feedback controllers, including model predictive control
+(MPC) schemes \cite{Mayne2000}, are increasingly considered for this task. A
+central ingredient of stability arguments for such controllers is an
+\emph{energy} or \emph{storage function} inequality in the sense of
+dissipativity theory \cite{Willems1972}: the energy at the next step, plus
+what is dissipated, is bounded by the current energy plus the energy that can
+be injected by exogenous disturbances.
+
+Such inequalities are simple to state but easy to get subtly wrong when
+combined across a horizon (off-by-one errors in budgets, sign mistakes in
+dissipation terms, inconsistent bookkeeping of disturbance contributions).
+Interactive theorem provers offer a way to remove this class of errors. In
+this paper we formalize, in Lean~4 \cite{deMoura2021}, a deliberately minimal
+model that captures the bookkeeping structure of a robust finite-horizon
+energy bound:
+\begin{itemize}
+  \item a two-component state (magnetic and flow amplitudes);
+  \item a quadratic energy;
+  \item a one-step admissibility condition encoding energy exchange between
+        channels, disturbance injection with gain $g$, and certified
+        dissipation $d$;
+  \item an inductive reachability relation that accumulates disturbance and
+        dissipation along a trajectory.
+\end{itemize}
+The main result (Theorem~\ref{thm:horizon}) is the discrete-time analogue of
+the dissipation inequality
+$E(x(T)) + \int_0^T \delta \le E(x(0)) + g\int_0^T w$.
+
+The contribution is not physical novelty; it is a fully verified, reusable
+template for the \emph{accounting} part of robust energy arguments, with an
+explicit statement of which modeling assumptions are encoded where.
+
+\section{Mathematical Model and Definitions}
+
+Throughout, all quantities are natural numbers $\mathbb{N} = \{0,1,2,\dots\}$,
+matching the Lean development.
+
+\begin{definition}[Plasma state]
+A \emph{plasma state} is a pair $s = (m_s, f_s) \in \mathbb{N}^2$, where $m_s$
+is the magnetic amplitude and $f_s$ the flow amplitude.
+\end{definition}
+
+\begin{definition}[Energy]
+The energy of a state $s$ is
+$$E(s) = m_s^2 + f_s^2 .$$
+\end{definition}
+
+\begin{definition}[Admissible transition]
+Fix a disturbance gain $g \in \mathbb{N}$. A transition from $s$ to $t$ with
+certified dissipation $d \in \mathbb{N}$ and disturbance magnitude
+$w \in \mathbb{N}$ is \emph{admissible}, written
+$\mathrm{Adm}_g(s,t,d,w)$, if
+$$m_t^2 + d \le f_s^2 + g\,w
+\qquad\text{and}\qquad
+f_t^2 \le m_s^2 .$$
+\end{definition}
+
+The first conjunct says that the new magnetic energy, together with the
+dissipated energy, is supplied by the old flow energy plus disturbance
+injection. The second says that the new flow energy is supplied by the old
+magnetic energy, with no disturbance. This ``role exchange'' is a crude
+discrete caricature of the bidirectional transfer between kinetic and
+magnetic energy in MHD (e.g.\ Alfv\'enic oscillation).
+
+\begin{definition}[Reachability with budgets]
+Fix $g$ and an initial state $s_0$. The relation
+$\mathrm{Reach}_g(s_0; B, L, s)$, read ``$s$ is reachable from $s_0$ with
+disturbance budget $B$ and accumulated loss $L$'', is the least relation
+closed under the rules
+$$\frac{}{\mathrm{Reach}_g(s_0; 0, 0, s_0)}\;(\textsc{init})
+\qquad
+\frac{\mathrm{Reach}_g(s_0; B, L, s) \quad \mathrm{Adm}_g(s,t,d,w)}
+     {\mathrm{Reach}_g(s_0; B + w, L + d, t)}\;(\textsc{advance}).$$
+\end{definition}
+
+Thus, if $s_0 \to s_1 \to \cdots \to s_n$ is a chain of admissible transitions
+with data $(d_k, w_k)$, then $\mathrm{Reach}_g(s_0; \sum_k w_k, \sum_k d_k, s_n)$
+holds, and conversely every derivation of $\mathrm{Reach}$ arises this way.
+
+\section{Main Theorem and Proof Sketch}
+
+\begin{lemma}[One-step bound]\label{lem:onestep}
+For all $g, d, w \in \mathbb{N}$ and states $s,t$, if
+$\mathrm{Adm}_g(s,t,d,w)$ then
+$$E(t) + d \le E(s) + g\,w .$$
+\end{lemma}
+
+\begin{proof}
+By commutativity and associativity of addition,
+$$E(t) + d = (m_t^2 + d) + f_t^2 .$$
+Adding the two conjuncts of admissibility (monotonicity of $+$ on
+$\mathbb{N}$) gives
+$$(m_t^2 + d) + f_t^2 \le (f_s^2 + g\,w) + m_s^2 ,$$
+and the right-hand side equals $E(s) + g\,w$ by rearrangement.
+\end{proof}
+
+\begin{theorem}[Finite-horizon bound]\label{thm:horizon}
+For all $g$, states $s_0, s$, and $B, L \in \mathbb{N}$, if
+$\mathrm{Reach}_g(s_0; B, L, s)$ then
+$$E(s) + L \le E(s_0) + g\,B .$$
+\end{theorem}
+
+\begin{proof}
+Induction on the derivation of $\mathrm{Reach}$.
+
+\emph{Case \textsc{init}.} Then $s = s_0$, $B = L = 0$, and the claim reads
+$E(s_0) + 0 \le E(s_0) + g\cdot 0$, which holds trivially.
+
+\emph{Case \textsc{advance}.} We have $\mathrm{Reach}_g(s_0;B,L,s)$ with
+induction hypothesis $E(s) + L \le E(s_0) + g\,B$, and
+$\mathrm{Adm}_g(s,t,d,w)$. We must show
+$E(t) + (L+d) \le E(s_0) + g(B+w)$. Using Lemma~\ref{lem:onestep},
+\begin{align*}
+E(t) + (L + d) &= (E(t) + d) + L \\
+&\le (E(s) + g\,w) + L \\
+&= (E(s) + L) + g\,w \\
+&\le (E(s_0) + g\,B) + g\,w \\
+&= E(s_0) + g\,(B + w),
+\end{align*}
+where the last step is distributivity $g(B+w) = gB + gw$.
+\end{proof}
+
+The following consequences are immediate on paper; they are \emph{not}
+separately stated in the Lean file but follow from Theorem~\ref{thm:horizon}
+by one line of arithmetic.
+
+\begin{corollary}\label{cor}
+If $\mathrm{Reach}_g(s_0;B,L,s)$, then
+(a) $E(s) \le E(s_0) + g\,B$ (bounded energy);
+(b) $L \le E(s_0) + g\,B$ (bounded total dissipation);
+(c) if $B = 0$, then $E(s) + L \le E(s_0)$, i.e.\ energy is non-increasing
+in the disturbance-free case.
+\end{corollary}
+
+\section{Formalization Architecture in Lean 4}
+
+The development is a single file \texttt{Proof.lean} inside the namespace
+\texttt{FusionRobust}, depending only on the Lean~4 core library (no Mathlib).
+Code is reproduced below with Unicode symbols rendered in ASCII
+(\texttt{<=} for $\le$, \texttt{/\textbackslash} for $\wedge$, \texttt{->} for
+$\to$).
+
+\paragraph{State and energy.}
+\begin{lstlisting}
+structure Plasma where
+  magnetic : Nat
+  flow : Nat
+
+def energy (s : Plasma) : Nat :=
+  s.magnetic * s.magnetic + s.flow * s.flow
+\end{lstlisting}
+
+\paragraph{Admissibility.} A \texttt{Prop}-valued conjunction, exactly the
+two inequalities of the mathematical definition.
+\begin{lstlisting}
+def admissible (gain : Nat) (s t : Plasma) (d noise : Nat) : Prop :=
+  t.magnetic * t.magnetic + d <= s.flow * s.flow + gain * noise /\
+  t.flow * t.flow <= s.magnetic * s.magnetic
+\end{lstlisting}
+
+\paragraph{One-step lemma.} A three-step \texttt{calc} chain: two
+rearrangements closed by \texttt{simp} with the commutative-monoid lemmas
+\texttt{Nat.add\_assoc}, \texttt{Nat.add\_comm}, \texttt{Nat.add\_left\_comm},
+and a middle step \texttt{Nat.add\_le\_add h.1 h.2} combining the two
+conjuncts.
+\begin{lstlisting}
+theorem oneStepBound (gain : Nat) (s t : Plasma) (d noise : Nat)
+    (h : admissible gain s t d noise) :
+    energy t + d <= energy s + gain * noise
+\end{lstlisting}
+
+\paragraph{Reachability.} An inductive family indexed by budget, loss, and
+current state, with the gain and start state as parameters. Implicit binders
+in \texttt{advance} keep derivations lightweight.
+\begin{lstlisting}
+inductive Reach (gain : Nat) (start : Plasma) : Nat -> Nat -> Plasma -> Prop where
+  | init : Reach gain start 0 0 start
+  | advance {budget loss d noise : Nat} {old next : Plasma} :
+      Reach gain start budget loss old ->
+      admissible gain old next d noise ->
+      Reach gain start (budget + noise) (loss + d) next
+\end{lstlisting}
+
+\paragraph{Horizon theorem.} Proved by \texttt{induction h}. The
+\texttt{init} case is closed by \texttt{simp}. In the \texttt{advance} case
+the pattern \texttt{@advance budget loss d noise old next hprev hadm ih}
+names all implicit arguments; the proof is a five-step \texttt{calc}
+mirroring the displayed chain in the proof of Theorem~\ref{thm:horizon}, with
+the final step discharged by \texttt{simp [Nat.mul\_add, Nat.add\_assoc]}.
+\begin{lstlisting}
+theorem horizonBound (gain : Nat) {start finish : Plasma}
+    {budget loss : Nat} (h : Reach gain start budget loss finish) :
+    energy finish + loss <= energy start + gain * budget
+\end{lstlisting}
+
+\paragraph{Design choices.}
+\begin{itemize}
+  \item \emph{Natural numbers.} Using \texttt{Nat} makes nonnegativity of
+        energy, dissipation, and disturbance automatic and avoids truncated
+        subtraction entirely: every inequality is stated additively.
+  \item \emph{Relational trajectories.} Encoding trajectories as an
+        inductive relation, rather than as lists of states, makes the
+        induction principle coincide exactly with the informal ``step-by-step''
+        argument and lets budgets be accumulated in the indices.
+  \item \emph{No controller.} The controller is abstracted away: any control
+        law whose closed-loop transitions satisfy \texttt{admissible} inherits
+        the bound.
+\end{itemize}
+
+\section{Examples and Limitations}
+
+\begin{example}[A tight single step]
+Let $g = 2$, $s = (3,4)$, so $E(s) = 25$. Take $t = (4,3)$, $w = 1$, $d = 2$.
+Admissibility requires $16 + 2 \le 16 + 2\cdot 1$ and $9 \le 9$, both true.
+Lemma~\ref{lem:onestep} yields $25 + 2 \le 25 + 2$, which holds with equality:
+the bound is tight.
+\end{example}
+
+\begin{example}[Two steps]
+Continue from $t = (4,3)$ back to $u = (3,4)$ with $w = 0$, $d = 0$:
+we need $9 + 0 \le 9 + 0$ and $9 \le 16$... more precisely
+$f_u^2 = 16 \le m_t^2 = 16$ and $m_u^2 = 9 \le f_t^2 = 9$, both true.
+Hence $\mathrm{Reach}_2((3,4); 1, 2, (3,4))$, and Theorem~\ref{thm:horizon}
+gives $25 + 2 \le 25 + 2\cdot 1$. The state oscillates between the two
+channels while the accounting remains exact.
+\end{example}
+
+\begin{example}[Disturbance-free decay]
+With $g$ arbitrary and every $w_k = 0$, Corollary~\ref{cor}(c) shows that the
+energy plus cumulative dissipation never exceeds the initial energy; in
+particular, if each step certifies $d_k \ge 1$ while $E > 0$, the energy can
+remain positive for at most $E(s_0)$ steps.
+\end{example}
+
+\paragraph{Limitations.} We state these explicitly, since the title terms
+``MHD'' and ``robust MPC'' are used in an interpretive sense.
+\begin{enumerate}
+  \item \emph{Not MHD.} Real MHD involves PDEs for fields
+        $\mathbf{B}(\mathbf{x},t)$ and $\mathbf{v}(\mathbf{x},t)$ with
+        energy $\int (|\mathbf{B}|^2/2\mu_0 + \rho|\mathbf{v}|^2/2)\,d\mathbf{x}$
+        \cite{Freidberg2014}. Here the state is two scalars, and the
+        channel-swap structure is a modeling assumption, not derived from
+        the equations.
+  \item \emph{Discrete, integer-valued.} All quantities lie in $\mathbb{N}$.
+        Real-valued amplitudes, signed fields, and continuous time are not
+        covered; porting to $\mathbb{R}$ (e.g.\ via Mathlib) would require
+        explicit nonnegativity hypotheses for $d$, $w$, and $g$.
+  \item \emph{No optimization.} No MPC cost, horizon optimization,
+        constraint set, or recursive feasibility \cite{Mayne2000} is
+        formalized. The result is a property that a robust MPC closed loop
+        would need to \emph{satisfy}; that a particular controller enforces
+        admissibility is an external obligation.
+  \item \emph{Disturbance model.} Disturbances enter additively with a
+        single scalar gain in one channel only; a quadratic or $H_\infty$-type
+        supply rate $\gamma^2|w|^2$ \cite{Willems1972} would be the natural
+        generalization.
+  \item \emph{Corollaries.} Corollary~\ref{cor} is proved on paper only.
+\end{enumerate}
+
+\section{Verification and Reproducibility}
+
+The formalization consists of the single file \texttt{Proof.lean}, which
+imports nothing beyond the Lean~4 core prelude. Within a standard Lake
+project containing this file, the development is checked with
+\begin{lstlisting}
+lake build
+\end{lstlisting}
+Verification criteria:
+\begin{itemize}
+  \item the build completes without errors;
+  \item the file contains \textbf{zero} occurrences of \texttt{sorry} or
+        \texttt{admit};
+  \item no \texttt{axiom} declarations are introduced; the command
+        \texttt{\#print axioms FusionRobust.horizonBound} can be used to
+        confirm that at most the standard Lean axioms (e.g.\
+        \texttt{propext}) are reported, introduced by \texttt{simp}.
+\end{itemize}
+Because the proofs rely only on core lemmas
+(\texttt{Nat.add\_le\_add}, \texttt{Nat.add\_le\_add\_right},
+\texttt{Nat.mul\_add}, and commutativity/associativity of addition), the
+development is expected to be robust across Lean~4 toolchain versions,
+although \texttt{simp} normal forms may occasionally change between releases;
+pinning the toolchain via \texttt{lean-toolchain} is recommended.
+
+\section{Conclusion}
+
+We formalized and machine-checked a discrete dissipation inequality for a
+two-channel MHD-inspired surrogate: a one-step energy bound and its lift to
+arbitrary finite horizons with accumulated disturbance budget and dissipation.
+While physically minimal, the development isolates the bookkeeping core of
+robust energy arguments and provides a verified template that can be extended
+to real-valued states, richer supply rates, and an explicit MPC controller.
+
+\begin{thebibliography}{9}
+
+\bibitem{deMoura2021}
+L.~de~Moura and S.~Ullrich.
+\newblock The Lean 4 theorem prover and programming language.
+\newblock In \emph{Automated Deduction -- CADE 28}, Lecture Notes in Computer
+Science, vol.~12699, pp.~625--635. Springer, 2021.
+
+\bibitem{Mayne2000}
+D.~Q.~Mayne, J.~B.~Rawlings, C.~V.~Rao, and P.~O.~M.~Scokaert.
+\newblock Constrained model predictive control: Stability and optimality.
+\newblock \emph{Automatica}, 36(6):789--814, 2000.
+
+\bibitem{Willems1972}
+J.~C.~Willems.
+\newblock Dissipative dynamical systems, Part I: General theory.
+\newblock \emph{Archive for Rational Mechanics and Analysis}, 45(5):321--351,
+1972.
+
+\bibitem{Freidberg2014}
+J.~P.~Freidberg.
+\newblock \emph{Ideal MHD}.
+\newblock Cambridge University Press, 2014.
+
+\end{thebibliography}
+
+\end{document}
